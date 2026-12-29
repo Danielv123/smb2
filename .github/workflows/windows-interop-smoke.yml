@@ -1,0 +1,39 @@
+name: Windows SMB interoperability smoke
+
+on:
+  push:
+    branches: [win-smb-smoke]
+
+jobs:
+  windows-smb:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test against a temporary Windows SMB share
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $name = 'smb2ci'
+          $share = 'smb2ci'
+          $root = Join-Path $env:RUNNER_TEMP 'smb2-ci-share'
+          $password = 'Aa1!' + [guid]::NewGuid().ToString('N')
+          $principal = "$env:COMPUTERNAME\$name"
+          try {
+            New-Item -Path $root -ItemType Directory -Force | Out-Null
+            New-LocalUser -Name $name -Password (ConvertTo-SecureString $password -AsPlainText -Force) -PasswordNeverExpires | Out-Null
+            & icacls $root /grant "${principal}:(OI)(CI)M" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to grant test directory access' }
+            New-SmbShare -Name $share -Path $root -FullAccess $principal | Out-Null
+            $env:SMB2_TEST_LOCAL_ROOT = $root
+            $env:SMB2_TEST_LOCAL_HOST = '127.0.0.1:445'
+            $env:SMB2_TEST_LOCAL_USER = $name
+            $env:SMB2_TEST_LOCAL_PASS = $password
+            $env:SMB2_TEST_LOCAL_SHARE = $share
+            cargo test -p smb2 --test windows_interop_smoke -- --ignored --nocapture
+            if ($LASTEXITCODE -ne 0) { throw 'Windows SMB test failed' }
+          } finally {
+            Remove-SmbShare -Name $share -Force -ErrorAction SilentlyContinue
+            Remove-LocalUser -Name $name -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
