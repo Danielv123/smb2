@@ -605,6 +605,58 @@ mod tests {
         assert!(parse_notify_information(&chain(6)).is_err());
     }
 
+    #[tokio::test]
+    async fn public_watch_refuses_names_claiming_later_events() {
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        use crate::client::connection::pack_message;
+        use crate::client::test_helpers::{build_create_response, setup_connection};
+        use crate::msg::header::Header;
+        use crate::transport::MockTransport;
+        use crate::types::TreeId;
+
+        let mut data = vec![0u8; 16 * 1024];
+        for start in (0..data.len()).step_by(16) {
+            let next = if start + 16 == data.len() { 0u32 } else { 16 };
+            let claimed = (data.len() - start - 12) as u32;
+            data[start..start + 4].copy_from_slice(&next.to_le_bytes());
+            data[start + 4..start + 8].copy_from_slice(&1u32.to_le_bytes());
+            data[start + 8..start + 12].copy_from_slice(&claimed.to_le_bytes());
+            data[start + 12..start + 16].copy_from_slice(&[b'a', 0, b'b', 0]);
+        }
+
+        let mock = Arc::new(MockTransport::new());
+        mock.queue_response(build_create_response(FileId::default(), 0));
+        let mut header = Header::new_request(Command::ChangeNotify);
+        header.flags.set_response();
+        header.credits = 32;
+        mock.queue_response(pack_message(
+            &header,
+            &ChangeNotifyResponse { output_data: data },
+        ));
+
+        let mut conn = setup_connection(&mock);
+        let tree = Tree {
+            pin: None,
+            tree_id: TreeId(1),
+            share_name: "test".to_string(),
+            server: "test-server".to_string(),
+            is_dfs: false,
+            encrypt_data: false,
+            dfs_origin: None,
+        };
+        let mut watcher = tree.watch(&mut conn, "d", false).await.unwrap();
+        let error = tokio::time::timeout(Duration::from_secs(2), watcher.next_events())
+            .await
+            .unwrap()
+            .map(drop)
+            .unwrap_err();
+        assert!(matches!(error, Error::InvalidData { .. }), "{error}");
+        drop(watcher);
+        mock.assert_fully_consumed();
+    }
+
     #[test]
     fn decode_utf16le_basic() {
         let input = "hello";

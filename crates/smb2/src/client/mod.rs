@@ -4240,6 +4240,31 @@ mod tests {
         mock.assert_fully_consumed();
     }
 
+    #[tokio::test]
+    async fn resolving_a_link_refuses_referrals_that_copy_too_much_text() {
+        let mock = Arc::new(MockTransport::new());
+        let mut client = make_mock_client(&mock, SessionId(0x77)).await;
+        let words = [
+            &[0, 4096, 0, 0][..],
+            &*[3u16, 4].repeat(4096 + 8),
+            &[0; 256],
+        ]
+        .concat();
+        let referral = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        mock.queue_response(build_tree_connect_response(TreeId(2), ShareType::Pipe));
+        mock.queue_response(crate::client::test_helpers::build_ioctl_response(
+            crate::msg::ioctl::FSCTL_DFS_GET_REFERRALS,
+            referral,
+        ));
+
+        let result = client
+            .resolve_dfs_link(&a_dfs_root_tree(), "data/file")
+            .await;
+        let err = result.map(drop).unwrap_err();
+        assert!(err.to_string().contains("referral strings"), "{err}");
+        mock.assert_fully_consumed();
+    }
+
     /// A link whose targets all refuse is the link's problem: the connection
     /// to the caller's share is fine, so it must not read as a lost one
     /// (vdavid/smb2#28). `resolve_dfs_link` and a followed call say the same.

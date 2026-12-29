@@ -1553,6 +1553,23 @@ mod tests {
         assert_eq!(create.unwrap().name, "dir");
     }
 
+    #[tokio::test]
+    async fn listing_streams_refuses_a_name_that_claims_the_next_entry() {
+        let (mock, mut conn, tree) = connected().await;
+        let mut entries = stream_entry(":a:$DATA", 1, 40);
+        entries.extend(stream_entry(":b:$DATA", 1, 0));
+        let claimed_name_length = (entries.len() - 24) as u32;
+        entries[4..8].copy_from_slice(&claimed_name_length.to_le_bytes());
+        mock.queue_response(build_compound_response_frame(&[
+            build_create_response(FILE, 0),
+            build_query_info_response(entries),
+            build_close_response(),
+        ]));
+
+        assert!(tree.list_streams(&mut conn, "f.txt").await.is_err());
+        mock.assert_fully_consumed();
+    }
+
     /// Pitfall 10: a cut-off list reads as "no such stream", so it's asked for
     /// again with room, and never returned as it stands.
     #[tokio::test]

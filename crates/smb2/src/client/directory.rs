@@ -805,6 +805,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_listing_calls_refuse_names_claiming_later_entries() {
+        for (class, options, fixed) in [
+            (
+                FileInformationClass::FileBothDirectoryInformation,
+                ListOptions::new(),
+                94,
+            ),
+            (
+                FileInformationClass::FileIdBothDirectoryInformation,
+                with_index_numbers(),
+                104,
+            ),
+        ] {
+            let mut data = pack_entries(class, &vec![DirectoryInfoEntry::default(); 512]).unwrap();
+            let mut start = 0;
+            while start + fixed < data.len() {
+                let next = u32::from_le_bytes(data[start..start + 4].try_into().unwrap()) as usize;
+                if next == 0 {
+                    break;
+                }
+                // Each name fits the reply but claims every entry after its own.
+                let claimed = ((data.len() - start - fixed) & !1) as u32;
+                data[start + 60..start + 64].copy_from_slice(&claimed.to_le_bytes());
+                start += next;
+            }
+
+            let mock = Arc::new(MockTransport::new());
+            mock.queue_response(build_create_response(DIR, 0));
+            mock.queue_response(build_query_directory_response(NtStatus::SUCCESS, data));
+            mock.queue_response(build_close_response());
+
+            let mut conn = setup_connection(&mock);
+            let error = test_tree()
+                .list_directory_with(&mut conn, "d", options)
+                .await
+                .map(drop)
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::InvalidData { .. }),
+                "{class:?}: {error}"
+            );
+            mock.assert_fully_consumed();
+        }
+    }
+
+    #[tokio::test]
     async fn opting_in_asks_for_class_37_and_carries_each_index() {
         let mock = Arc::new(MockTransport::new());
         mock.queue_response(build_create_response(DIR, 0));
